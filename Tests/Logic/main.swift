@@ -93,3 +93,16 @@ for (label, code) in probes {
     }
 }
 print("PROBE RESULT: \(found) of \(probes.count) found, \(withIngredients) with ingredients, \(withPicture) with a picture")
+
+// On the build machine, also start the iPhone app in a simulator (Tests/smoke.sh).
+if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" {
+    let smoke = Process()
+    smoke.executableURL = URL(fileURLWithPath: "/bin/bash")
+    smoke.arguments = ["Tests/smoke.sh"]
+    do {
+        try smoke.run()
+        smoke.waitUntilExit()
+    } catch {
+        print("SMOKE: could not start the launch check: \(error.localizedDescription)")
+    }
+}
