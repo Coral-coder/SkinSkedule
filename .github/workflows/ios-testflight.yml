@@ -1,5 +1,6 @@
-# Archives the iOS app and (optionally) uploads it to TestFlight. Installed by Dev_deploy_setup
-# (Actions → Set up app repo there); it's the MagicMaker / ePTT workflow made generic. It is driven
+# Archives the app for iPhone and for Mac and (optionally) uploads both to TestFlight. It is
+# Dev_deploy_setup's iOS TestFlight workflow (templates/ios-testflight there) with AutoKam's Mac
+# steps added: both apps are built one after the other in one job, same version and build. It is driven
 # by markers in the subject (first line) of the commit message of a push to main:
 #
 #   no marker   nothing happens
@@ -58,6 +59,10 @@ on:
       build:
         description: "Build number (leave empty for the next one)"
         required: false
+      platforms:
+        description: "both, ios or macos (macos with a build number re-sends the Mac app for that build)"
+        required: false
+        default: both
 
 permissions:
   contents: write
@@ -128,6 +133,9 @@ jobs:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       ASC: ${{ github.workspace }}/.github/scripts/asc.py
+      # The iPhone and Mac apps are built and uploaded here, one after the other, on this one
+      # machine (one runner, one setup, same version and build for both).
+      PLATFORMS: ${{ inputs.platforms || 'both' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -389,6 +397,7 @@ jobs:
       # ENABLE_DEBUG_DYLIB / ENABLE_PREVIEWS off: a device build that links the debug dylib
       # crashes at launch.
       - name: Archive
+        if: env.PLATFORMS != 'macos'
         run: |
           mkdir -p build
           xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
@@ -411,7 +420,8 @@ jobs:
           tail -60 build/xcodebuild.log
 
       - name: Upload to TestFlight
-        if: env.UPLOAD == 'true'
+        id: ios_upload
+        if: env.UPLOAD == 'true' && env.PLATFORMS != 'macos'
         run: |
           cat > build/ExportOptions.plist <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
@@ -436,7 +446,7 @@ jobs:
 
       # TestFlight crash reports need the symbols, and the archive is gone with the runner.
       - name: Keep dSYMs
-        if: env.UPLOAD == 'true'
+        if: env.UPLOAD == 'true' && env.PLATFORMS != 'macos'
         uses: actions/upload-artifact@v4
         with:
           name: ios-dSYMs-${{ env.VERSION }}-${{ env.BUILD_NUMBER }}
@@ -444,8 +454,73 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+      # The same app's Mac side, on this same machine. It's one universal app
+      # record in App Store Connect, so the macOS platform must be added to the app there once
+      # (App Store Connect → the app → Add Platform → macOS).
+      - name: Check for a macOS target
+        if: env.PLATFORMS != 'ios'
+        run: |
+          if [ -f project.yml ] && grep -q macOS project.yml; then
+            echo "MAC=true" >> "$GITHUB_ENV"
+          else
+            echo "No macOS destination in project.yml; nothing to do."
+          fi
+
+      - name: Archive (macOS)
+        if: env.MAC == 'true'
+        run: |
+          mkdir -p build
+          if ! xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
+              -destination 'generic/platform=macOS' -archivePath "build/$SCHEME-macOS.xcarchive" \
+              -allowProvisioningUpdates \
+              -authenticationKeyPath "$ASC_KEY_PATH" \
+              -authenticationKeyID "$ASC_KEY_ID" \
+              -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+              DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic \
+              ENABLE_DEBUG_DYLIB=NO ENABLE_PREVIEWS=NO \
+              MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+              archive > build/xcodebuild-macos.log 2>&1; then
+            grep -E ': error: ' build/xcodebuild-macos.log | sort -u | head -30 | while IFS= read -r line; do
+              echo "::error::$(echo "$line" | sed -E "s#^$GITHUB_WORKSPACE/##")"
+            done
+            tail -80 build/xcodebuild-macos.log
+            exit 1
+          fi
+          tail -30 build/xcodebuild-macos.log
+
+      - name: Upload to TestFlight (macOS)
+        if: env.MAC == 'true' && env.UPLOAD == 'true'
+        run: |
+          set -o pipefail
+          cat > build/ExportOptions.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>uploadSymbols</key><true/>
+          </dict></plist>
+          PLIST
+          if ! xcodebuild -exportArchive -archivePath "build/$SCHEME-macOS.xcarchive" \
+              -exportOptionsPlist build/ExportOptions.plist -exportPath build/upload-macos \
+              -allowProvisioningUpdates \
+              -authenticationKeyPath "$ASC_KEY_PATH" \
+              -authenticationKeyID "$ASC_KEY_ID" \
+              -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1 | tee build/export-macos.log; then
+            msg="macOS upload failed. If the log mentions no suitable application record, add the macOS platform to the app in App Store Connect (the app → Add Platform → macOS), then re-run this job."
+            echo "::error::$msg"; echo "### $msg" >> "$GITHUB_STEP_SUMMARY"; exit 1
+          fi
+          if grep -q "EXPORT FAILED\|error:" build/export-macos.log; then
+            echo "::error::macOS export reported an error; see the log"; exit 1
+          fi
+          echo "### TestFlight (macOS): uploaded $VERSION ($BUILD_NUMBER)" >> "$GITHUB_STEP_SUMMARY"
+
+      # Recorded once the iPhone upload went through, even if the Mac side then failed.
       - name: Record the version and build
-        if: env.UPLOAD == 'true'
+        if: ${{ !cancelled() && steps.ios_upload.outcome == 'success' }}
         run: |
           # On the branch that was built; a tag records on main.
           branch="$GITHUB_REF_NAME"

@@ -1,0 +1,71 @@
+# Compiles the app for iPhone and Mac without signing, runs the checks of its day, expiry and
+# barcode code, and looks a few real barcodes up in the live database. One job builds both
+# platforms, because the account only gets one macOS runner at a time.
+#
+# The run itself always ends green: a broken build is printed as "BUILD CHECK: ... FAILED" in the
+# log and the run summary instead of failing the run, so a work-in-progress branch never sends a
+# failure notice. Whoever starts it reads the result from the log.
+name: Build check
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ vars.IOS_RUNNER || 'xcode-27' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 27 or later
+        run: |
+          xcode=$(ls -d /Applications/Xcode_2[7-9]*.app /Applications/Xcode_[3-9][0-9]*.app 2>/dev/null | grep -v -i beta | sort -V | tail -1 || true)
+          if [ -n "$xcode" ]; then
+            sudo xcode-select -s "$xcode/Contents/Developer" || true
+          else
+            echo "BUILD CHECK: no Xcode 27+ on this runner"; ls -d /Applications/Xcode*.app || true
+          fi
+          xcodebuild -version || true
+
+      - name: Generate project
+        run: |
+          brew install --quiet xcodegen || true
+          if xcodegen generate; then echo "BUILD CHECK: project OK"; else echo "BUILD CHECK: project FAILED"; fi
+
+      - name: Build iOS and macOS
+        run: |
+          for destination in "generic/platform=iOS" "generic/platform=macOS"; do
+            echo "::group::$destination"
+            if xcodebuild -project SkinSkedule.xcodeproj -scheme SkinSkedule -configuration Release \
+                -destination "$destination" \
+                CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+                build > build.log 2>&1; then
+              grep -E ': warning: ' build.log | sed -E "s#^$GITHUB_WORKSPACE/##" | sort -u | head -40 || true
+              echo "BUILD CHECK: $destination OK" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              grep -E ': error: ' build.log | sed -E "s#^$GITHUB_WORKSPACE/##" | sort -u | head -80 || true
+              tail -40 build.log || true
+              echo "BUILD CHECK: $destination FAILED" | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+            echo "::endgroup::"
+          done
+          exit 0
+
+      - name: Logic checks and live barcode lookups
+        run: |
+          if swiftc -swift-version 5 SkinSkedule/Model/Models.swift SkinSkedule/Lookup/BarcodeLookup.swift Tests/Logic/main.swift -o "$RUNNER_TEMP/logic" > logic-build.log 2>&1; then
+            "$RUNNER_TEMP/logic" | tee logic.log || true
+            grep -E 'RESULT' logic.log >> "$GITHUB_STEP_SUMMARY" || true
+          else
+            cat logic-build.log || true
+            echo "BUILD CHECK: logic checks FAILED to compile" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          exit 0
