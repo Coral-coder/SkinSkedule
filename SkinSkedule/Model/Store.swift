@@ -6,7 +6,7 @@ import Combine
 /// and in a folder on the device when it isn't. Nothing else is stored anywhere.
 @MainActor
 final class Store: ObservableObject {
-    static let containerID = "iCloud.com.lightwave.skinskedule"
+    nonisolated static let containerID = "iCloud.com.lightwave.skinskedule"
 
     @Published private(set) var products: [UUID: Product] = [:]
     @Published private(set) var categories: [UUID: ProductCategory] = [:]

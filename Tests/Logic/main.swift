@@ -34,7 +34,7 @@ check("month end clamps", p.expiryDay == "2027-02-28")
 // Saved files
 let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
 let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
-var saved = Product(); saved.name = "Cream"; saved.ingredients = "Aqua, Glycerin"; saved.openedOn = "2027-01-01"; saved.monthsAfterOpening = 12
+var saved = Product(); saved.createdAt = Date(timeIntervalSince1970: 1_800_000_000); saved.name = "Cream"; saved.ingredients = "Aqua, Glycerin"; saved.openedOn = "2027-01-01"; saved.monthsAfterOpening = 12
 if let data = try? encoder.encode(saved), let back = try? decoder.decode(Product.self, from: data) {
     check("product survives saving", back == saved)
 } else {
