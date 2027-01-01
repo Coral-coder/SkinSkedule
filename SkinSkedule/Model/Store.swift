@@ -20,6 +20,7 @@ final class Store: ObservableObject {
     private let files = StoreFiles()
     private var query: NSMetadataQuery?
     private var observers: [NSObjectProtocol] = []
+    private var queryObservers: [NSObjectProtocol] = []
     private var reloadTask: Task<Void, Never>?
     private var reactionWork: [String: Task<Void, Never>] = [:]
     /// Counts every change made here, so a folder read that started before a change is thrown away and redone.
@@ -74,7 +75,7 @@ final class Store: ObservableObject {
         q.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope]
         q.predicate = NSPredicate(format: "%K LIKE '*'", NSMetadataItemFSNameKey)
         for name in [Notification.Name.NSMetadataQueryDidFinishGathering, .NSMetadataQueryDidUpdate] {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: q, queue: .main) { [weak self] _ in
+            queryObservers.append(NotificationCenter.default.addObserver(forName: name, object: q, queue: .main) { [weak self] _ in
                 Task { @MainActor in self?.scheduleReload() }
             })
         }
@@ -85,6 +86,9 @@ final class Store: ObservableObject {
     private func stopWatching() {
         query?.stop()
         query = nil
+        for observer in queryObservers { NotificationCenter.default.removeObserver(observer) }
+        queryObservers = []
+        reloadTask?.cancel()
     }
 
     /// Reads the files again a moment after they change (changes arrive in bursts).

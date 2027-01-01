@@ -11,6 +11,12 @@ enum Pictures {
         init(_ image: CGImage) { self.image = image }
     }
 
+    /// A picture already scaled for this size, if one was made before. A picture file never changes
+    /// (a new picture gets a new file name), so a hit is always right.
+    static func cached(_ file: String, maxPixel: Int) -> CGImage? {
+        cache.object(forKey: "\(file)|\(maxPixel)" as NSString)?.image
+    }
+
     static func image(from data: Data, maxPixel: Int, cacheKey: String?) -> CGImage? {
         let key = cacheKey.map { "\($0)|\(maxPixel)" as NSString }
         if let key, let hit = cache.object(forKey: key) { return hit.image }
@@ -51,6 +57,7 @@ struct ProductPhoto: View {
 
     private func load() async {
         guard let file else { image = nil; return }
+        if let hit = Pictures.cached(file, maxPixel: maxPixel) { image = hit; return }
         guard let data = await store.photoData(file) else { return }
         let size = maxPixel
         let made = await Task.detached(priority: .userInitiated) {
